@@ -1,0 +1,1177 @@
+{
+  "name": "Enviar emails de vencimientos desde Google Sheets",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "vencimientos-email-google-sheets",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "0eb79153-e137-5441-969b-efbdb100c954",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const request = $input.first()?.json ?? {};\nconst body = request.body ?? {};\nconst headers = request.headers ?? {};\n\nconst expectedToken = '<VENCIMIENTOS_WEBHOOK_TOKEN>';\nconst incomingToken = String(\n  headers['x-vencimientos-token'] ??\n  headers['X-Vencimientos-Token'] ??\n  headers['X-Vencimientos-TOKEN'] ??\n  body.token ??\n  ''\n).trim();\n\nfunction text(value) {\n  return value === null || value === undefined ? '' : String(value).trim();\n}\n\nfunction normalizeRequestMode(value) {\n  const normalized = text(value).toLowerCase();\n  if (normalized === 'draft' || normalized === 'borrador') return 'draft';\n  if (normalized === 'send' || normalized === 'mail') return 'send';\n  return '';\n}\n\nconst spreadsheetId = text(body.spreadsheetId);\nconst sheetName = text(body.sheetName);\nconst mesVencimientos = text(body.mesVencimientos);\nconst requestMode = normalizeRequestMode(body.mode);\nconst rows = Array.isArray(body.rows) ? body.rows : [];\nconst runAt = DateTime.now().setZone('America/Argentina/Buenos_Aires');\n\nlet requestError = '';\nif (!spreadsheetId) requestError = 'Falta spreadsheetId.';\nelse if (!sheetName) requestError = 'Falta sheetName.';\nelse if (!mesVencimientos) requestError = 'Falta mesVencimientos.';\nelse if (!expectedToken || expectedToken === '<VENCIMIENTOS_WEBHOOK_TOKEN>' || incomingToken !== expectedToken) requestError = 'Token inválido o placeholder no configurado.';\nelse if (rows.length === 0) requestError = 'No se recibieron filas para procesar.';\n\nreturn [{\n  json: {\n    requestValid: requestError === '',\n    requestError,\n    spreadsheetId,\n    sheetName,\n    mesVencimientos,\n    requestMode,\n    rows,\n    runAtIso: runAt.toISO(),\n    runAtDisplay: runAt.toFormat('dd/LL/yyyy HH:mm'),\n    triggeredBy: 'google-sheets-menu'\n  }\n}];"
+      },
+      "id": "dbbfad03-b15a-544a-b677-4b56f689c4e7",
+      "name": "Validar Disparo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "9b0c9d2d-441d-4a54-9fa3-8af884f92c01",
+              "leftValue": "={{ $json.requestValid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a05e4917-e950-5286-85c2-0940fc123f3e",
+      "name": "Solicitud valida?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const config = $node[\"Validar Disparo\"].json;\nconst rows = Array.isArray(config.rows) ? config.rows : [];\n\nfunction text(value) {\n  return value === null || value === undefined ? '' : String(value).trim();\n}\n\nfunction normalizeForCompare(value) {\n  return text(value)\n    .normalize('NFD')\n    .replace(/[\\u0300-\\u036f]/g, '')\n    .toLowerCase();\n}\n\nfunction resolveGenerateAction(row, requestMode) {\n  const raw = text(\n    row.generar ??\n    row.Generar ??\n    row.generate ??\n    row.action ??\n    row.mode ??\n    ''\n  );\n  const normalized = normalizeForCompare(raw);\n\n  if (normalized === 'borrador' || normalized === 'draft') {\n    return { action: 'draft', mode: 'draft', raw: raw || 'Borrador', valid: true };\n  }\n\n  if (normalized === 'mail' || normalized === 'send' || normalized === 'enviar') {\n    return {\n      action: 'mail_blocked',\n      mode: '',\n      raw: raw || 'Mail',\n      valid: false,\n      message: 'La opción Mail aún no está habilitada para producción. Use Borrador para generar un borrador o No para omitir la fila.',\n    };\n  }\n\n  if (normalized === 'no' || normalized === 'n/a' || normalized === 'na' || normalized === '-') {\n    return {\n      action: 'skip',\n      mode: '',\n      raw: raw || 'No',\n      valid: false,\n      message: 'Fila omitida porque Generar = No.',\n    };\n  }\n\n  if (!raw && requestMode === 'draft') {\n    return { action: 'draft', mode: 'draft', raw: 'Borrador', valid: true };\n  }\n\n  if (!raw && requestMode === 'send') {\n    return {\n      action: 'mail_blocked',\n      mode: '',\n      raw: 'Mail',\n      valid: false,\n      message: 'La opción Mail aún no está habilitada para producción. Use Borrador para generar un borrador o No para omitir la fila.',\n    };\n  }\n\n  if (!raw) {\n    return {\n      action: 'missing',\n      mode: '',\n      raw: '',\n      valid: false,\n      message: 'Falta Generar. Use Borrador o No.',\n    };\n  }\n\n  return {\n    action: 'invalid',\n    mode: '',\n    raw,\n    valid: false,\n    message: 'Valor no válido en Generar: \"' + raw + '\". Use Borrador o No.',\n  };\n}\n\nfunction isNoLike(value) {\n  const normalized = normalizeForCompare(value);\n  return normalized === 'no' || normalized === 'n/a' || normalized === 'na' || normalized === '-';\n}\n\nfunction hasContent(value) {\n  return text(value) !== '' && !isNoLike(value);\n}\n\nfunction formatDate(value) {\n  const raw = text(value);\n  if (!hasContent(raw)) return '';\n\n  if (/^\\d{4}-\\d{2}-\\d{2}/.test(raw)) {\n    return DateTime.fromISO(raw).toFormat('dd/LL/yyyy');\n  }\n\n  if (/^\\d{1,2}\\/\\d{1,2}\\/\\d{4}$/.test(raw)) {\n    const [day, month, year] = raw.split('/');\n    return day.padStart(2, '0') + '/' + month.padStart(2, '0') + '/' + year;\n  }\n\n  return raw;\n}\n\nfunction normalizeLines(value) {\n  return text(value)\n    .replace(/\\r/g, '')\n    .split('\\n')\n    .map((line) => line.trim())\n    .filter((line) => hasContent(line));\n}\n\nfunction buildSection(label, values) {\n  const periodo = hasContent(values.periodo) ? text(values.periodo) : '';\n  const vencimiento = formatDate(values.vencimiento);\n  const importeEstado = hasContent(values.importeEstado) ? text(values.importeEstado) : '';\n  const observaciones = normalizeLines(values.observaciones);\n\n  const hasMainLine = periodo || vencimiento || importeEstado;\n  const hasObservaciones = observaciones.length > 0;\n\n  if (!hasMainLine && !hasObservaciones) {\n    return { present: false, valid: true };\n  }\n\n  const lines = [];\n\n  if (hasMainLine) {\n    const parts = [];\n    if (periodo) parts.push('Periodo ' + periodo);\n    if (importeEstado) parts.push('Importe ' + importeEstado);\n    if (vencimiento) parts.push('Vto ' + vencimiento);\n    lines.push(parts.join(' - ').trim());\n  }\n\n  observaciones.forEach((line) => lines.push(line));\n\n  return {\n    present: true,\n    valid: true,\n    label,\n    lines,\n    text: label + ':\\n' + lines.join('\\n'),\n  };\n}\n\nreturn rows.map((row, index) => {\n  const cliente = text(row.cliente);\n  const mail = text(row.mail);\n  const dirigidoA = text(row.dirigidoA);\n  const mesVencimientos = text(config.mesVencimientos);\n  const comentarioFinal = text(row.comentarioFinal ?? row['Comentario final'] ?? row.comentario_final);\n  const rowNumber = Number(row.row_number ?? index + 3);\n  const generate = resolveGenerateAction(row, config.requestMode);\n\n  const sections = [\n    buildSection('Autónomos', {\n      periodo: row.autonomosPeriodo,\n      vencimiento: row.autonomosVencimiento,\n      importeEstado: row.autonomosImporteEstado,\n      observaciones: row.autonomosObservaciones,\n    }),\n    buildSection('IVA', {\n      periodo: row.ivaPeriodo,\n      vencimiento: row.ivaVencimiento,\n      importeEstado: row.ivaImporteEstado,\n      observaciones: row.ivaObservaciones,\n    }),\n    buildSection('Ingresos Brutos', {\n      periodo: row.ingresosBrutosPeriodo,\n      vencimiento: row.ingresosBrutosVencimiento,\n      importeEstado: row.ingresosBrutosImporteEstado,\n      observaciones: row.ingresosBrutosObservaciones,\n    }),\n    buildSection('Cargas Sociales', {\n      periodo: row.cargasSocialesPeriodo,\n      vencimiento: row.cargasSocialesVencimiento,\n      importeEstado: row.cargasSocialesImporteEstado,\n      observaciones: row.cargasSocialesObservaciones,\n    }),\n  ];\n\n  const validationErrors = [];\n  if (!generate.valid) validationErrors.push(generate.message);\n  if (!cliente) validationErrors.push('Falta CLIENTE.');\n  if (!mail) validationErrors.push('Falta MAIL.');\n  if (!dirigidoA) validationErrors.push('Falta Dirigido a.');\n  if (!mesVencimientos) validationErrors.push('Falta Mes de vencimientos.');\n\n  const detalleImpuestos = sections\n    .filter((section) => section.present && section.valid)\n    .map((section) => section.text);\n\n  if (detalleImpuestos.length === 0) {\n    validationErrors.push('No hay secciones con datos para enviar en la fila.');\n  }\n\n  return {\n    json: {\n      cliente,\n      mail,\n      dirigidoA,\n      mesVencimientos,\n      generar: generate.raw,\n      generarAction: generate.action,\n      asunto: (cliente + ' Vencimientos ' + mesVencimientos).trim(),\n      row_number: rowNumber,\n      detalleImpuestosText: detalleImpuestos.join('\\n\\n'),\n      comentarioFinal,\n      comentarioFinalText: comentarioFinal,\n      validationStatus: validationErrors.length === 0,\n      validationMessage: validationErrors.join(' '),\n      mode: generate.mode,\n      runAtIso: config.runAtIso,\n      runAtDisplay: config.runAtDisplay,\n      spreadsheetId: config.spreadsheetId,\n      sheetName: config.sheetName,\n    },\n  };\n});"
+      },
+      "id": "61659f58-4059-51a9-bdf6-8993a5693bda",
+      "name": "Preparar Filas",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        736,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d668db55-7308-469f-a9bb-b0ab3d2de8ee",
+              "leftValue": "={{ $json.validationStatus }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "575e3128-be3c-5049-afa5-c72ca1f59bfa",
+      "name": "Fila valida?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Sos un asistente profesional que redacta emails claros y naturales para avisos de vencimientos impositivos.\n\nDatos de la fila:\n- Cliente: {{ $json.cliente }}\n- Destinatario: {{ $json.mail }}\n- Nombre para el saludo: {{ $json.dirigidoA }}\n- Mes de vencimientos: {{ $json.mesVencimientos }}\n- Asunto exacto resuelto fuera de la AI: {{ $json.asunto }}\n\nDetalle exacto que DEBE mantenerse sin cambios en contenido, orden, impuestos y observaciones:\n{{ $json.detalleImpuestosText }}\n\nComentario final exacto opcional:\n{{ $json.comentarioFinalText || '(sin comentario final)' }}\n\nReglas obligatorias:\n- Empezá exactamente con \"Buen día {{ $json.dirigidoA }}\".\n- Después agregá una línea en blanco y luego \"Envío detalle de los vencimientos de {{ $json.mesVencimientos }}:\".\n- Después pegá el detalle provisto respetando exactamente el contenido, el orden de las secciones y las observaciones.\n- Si Comentario final exacto opcional trae contenido real, agregalo textual después del detalle y antes del cierre, en un párrafo propio.\n- Si Comentario final exacto opcional es \"(sin comentario final)\", no agregues ningún comentario final.\n- No inventes montos, fechas, períodos, impuestos, observaciones ni comentarios finales.\n- No reformules observaciones como \"Se adeudan varios períodos\" o \"Consultar para regularizar la deuda\".\n- No agregues emojis, markdown ni aclaraciones extra.\n- El cierre debe ser exactamente:\nSaludos,\nEstudio Contable\n- El cuerpo debe ser texto plano.\n- No incluyas asunto dentro del cuerpo.\n\nRespondé ÚNICAMENTE con un JSON válido (sin bloques markdown ni texto extra) con este formato exacto:\n{\"cuerpo\":\"Cuerpo completo del email\"}",
+        "needsFallback": true
+      },
+      "id": "2cb0c736-6075-5cc8-81de-4538042ab6fe",
+      "name": "Redactar Email (AI)",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.6,
+      "position": [
+        1264,
+        -208
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const source = $(\"Preparar Filas\").item.json;\nconst current = $json;\n\nconst SECTION_TITLES = new Set([\n  'Autónomos:',\n  'IVA:',\n  'Ingresos Brutos:',\n  'Cargas Sociales:',\n]);\n\nfunction escapeHtml(value) {\n  return String(value ?? '')\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;')\n    .replace(/\\\"/g, '&quot;')\n    .replace(/'/g, '&#39;');\n}\n\nfunction normalizeCuerpo(cuerpo) {\n  const lines = String(cuerpo || '')\n    .replace(/\\r/g, '')\n    .split('\\n')\n    .map((line) => line.trimEnd());\n\n  const output = [];\n\n  for (let i = 0; i < lines.length; i++) {\n    const line = lines[i].trim();\n\n    output.push(line);\n\n    const isIntroLine = /^env[ií]o detalle\\b/i.test(line);\n    const nextLine = String(lines[i + 1] || '').trim();\n\n    // Agrega una línea vacía después de \"Envío detalle...\"\n    // si la siguiente línea tiene contenido.\n    if (isIntroLine && nextLine) {\n      output.push('');\n    }\n  }\n\n  return output\n    .join('\\n')\n    .replace(/\\n{3,}/g, '\\n\\n')\n    .trim();\n}\n\nfunction renderBodyHtml(cuerpo) {\n  const blocks = String(cuerpo || '')\n    .replace(/\\r/g, '')\n    .trim()\n    .split(/\\n\\s*\\n/)\n    .map((block) => block.trim())\n    .filter(Boolean);\n\n  return blocks\n    .map((block) => {\n      const lines = block\n        .split('\\n')\n        .map((line) => line.trim())\n        .filter(Boolean);\n\n      if (lines.length === 0) {\n        return '';\n      }\n\n      const renderedLines = lines.map((line) => {\n        if (SECTION_TITLES.has(line)) {\n          return `<strong>${escapeHtml(line)}</strong>`;\n        }\n\n        return escapeHtml(line);\n      });\n\n      return `<p>${renderedLines.join('<br>')}</p>`;\n    })\n    .filter(Boolean)\n    .join('\\n');\n}\n\nif (current.error) {\n  return {\n    json: {\n      ...source,\n      error: true,\n      errorMessage: `Error en AI: ${current.error.message || JSON.stringify(current.error)}`,\n      asunto: source.asunto || '',\n      cuerpo: '',\n      cuerpoHtml: '',\n    }\n  };\n}\n\nlet aiText = '';\n\nif (typeof current.text === 'string') {\n  aiText = current.text;\n} else if (typeof current.response === 'string') {\n  aiText = current.response;\n} else if (typeof current.output === 'string') {\n  aiText = current.output;\n} else {\n  aiText = JSON.stringify(current);\n}\n\ntry {\n  // Limpia bloques Markdown del tipo ```json ... ```\n  aiText = aiText\n    .replace(/^```json\\s*/i, '')\n    .replace(/^```\\s*/i, '')\n    .replace(/```\\s*$/i, '')\n    .trim();\n\n  const firstBrace = aiText.indexOf('{');\n  const lastBrace = aiText.lastIndexOf('}');\n\n  if (firstBrace === -1 || lastBrace === -1 || lastBrace <= firstBrace) {\n    throw new Error('No se encontró JSON en la respuesta de la AI');\n  }\n\n  const jsonText = aiText.slice(firstBrace, lastBrace + 1);\n  const data = JSON.parse(jsonText);\n\n  const cuerpo = normalizeCuerpo(data.cuerpo);\n\n  if (!cuerpo) {\n    throw new Error('La AI no devolvió cuerpo.');\n  }\n\n  return {\n    json: {\n      ...source,\n      error: false,\n      asunto: source.asunto || '',\n      cuerpo,\n      cuerpoHtml: renderBodyHtml(cuerpo),\n    }\n  };\n} catch (error) {\n  return {\n    json: {\n      ...source,\n      error: true,\n      errorMessage: `Error parseando respuesta AI: ${error.message}`,\n      asunto: source.asunto || '',\n      cuerpo: '',\n      cuerpoHtml: '',\n    }\n  };\n}"
+      },
+      "id": "2a3fdb0d-e60a-5bff-b510-1977c9e25ad6",
+      "name": "Parsear Respuesta AI",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        -208
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3292edfb-5f7c-4af1-8e3a-cb2b4de80205",
+              "leftValue": "={{ $json.error === false }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "9c82273b-e81c-5499-932a-4d84960d0e7e",
+      "name": "AI OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        -208
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ed802a14-69c6-4c4d-8b22-0b9410fd47de",
+              "leftValue": "={{ $json.mode }}",
+              "rightValue": "draft",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "928f6695-d015-51c8-a0e8-58e71e8455c3",
+      "name": "Modo borrador?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4336,
+        -864
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "subject": "={{ $json.asunto }}",
+        "emailType": "html",
+        "message": "={{ $json.cuerpoHtml || $json.cuerpo }}",
+        "options": {
+          "sendTo": "={{ $json.mail }}"
+        }
+      },
+      "id": "2547ecab-cca7-5074-be8a-a64dd1bdaaaf",
+      "name": "Gmail - Crear Borrador",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4848,
+        -896
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.mail }}",
+        "subject": "={{ $json.asunto }}",
+        "message": "={{ $json.cuerpoHtml || $json.cuerpo }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "828b4055-f425-5eeb-9f6e-751072b0942f",
+      "name": "Gmail - Enviar",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4880,
+        -144
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function readJsonFromNode(name) {\n  try {\n    return $(name).item.json;\n  } catch (error) {\n    return null;\n  }\n}\n\nconst gmailResult = $json;\nconst source =\n  readJsonFromNode('Agrupar Adjuntos para Gmail') ||\n  readJsonFromNode('Preparar Email Sin Adjuntos') ||\n  readJsonFromNode('Parsear Respuesta AI') ||\n  {};\n\nconst action = source.mode === 'draft' ? 'BORRADOR CREADO' : 'ENVIADO OK';\nlet result = (action + ': ' + (source.asunto || '')).trim();\n\nif (gmailResult.error) {\n  const detail = typeof gmailResult.error === 'object'\n    ? gmailResult.error.message || JSON.stringify(gmailResult.error)\n    : String(gmailResult.error);\n  result = 'ERROR ' + (source.mode === 'draft' ? 'creando borrador' : 'enviando mail') + ': ' + detail;\n}\n\nreturn {\n  json: {\n    row_number: source.row_number,\n    'Último envío': source.runAtDisplay,\n    'Resultado envío': result,\n  },\n};"
+      },
+      "id": "211ba113-4ed4-5e88-9a9b-4b56c5b16114",
+      "name": "Preparar Resultado Entrega",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5216,
+        -640
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const item = $json;\n\nreturn {\n  json: {\n    row_number: item.row_number,\n    'Último envío': item.runAtDisplay,\n    'Resultado envío': `NO ENVIADO: ${item.errorMessage || 'Error desconocido en AI.'}`,\n  },\n};\n"
+      },
+      "id": "05f753a5-9f6c-53ef-8f91-eadadd2d48a0",
+      "name": "Preparar Resultado AI Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2496,
+        272
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const item = $json;\n\nreturn {\n  json: {\n    row_number: item.row_number,\n    'Último envío': item.runAtDisplay,\n    'Resultado envío': `NO ENVIADO: ${item.validationMessage || 'Fila inválida.'}`,\n  },\n};\n"
+      },
+      "id": "911770bd-f91a-5240-8c8d-20cb90cc057e",
+      "name": "Preparar Resultado Validacion",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2512,
+        1024
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const results = $input.all().map((item) => item.json);\n\nreturn [\n  {\n    json: {\n      ok: true,\n      processed: results.length,\n      results,\n    },\n  },\n];"
+      },
+      "id": "04fb0b27-859b-501e-ac9e-b51d190d1d86",
+      "name": "Preparar Respuesta Apps Script",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5440,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### Configuración necesaria\n\n1. **Webhook Trigger**: dejar un path estable y usar el token secreto en `Validar Disparo`\n2. **Google Gemini Chat Model**: credenciales de Google Gemini API\n3. **Gmail - Crear Borrador / Gmail - Enviar**: credenciales de Gmail (OAuth2)\n4. **Apps Script**: leer la hoja por posiciones `A:U`, tomar `Mes de vencimientos` desde `Y1`, llamar al webhook y escribir la devolución en columnas `V:W`\n\n### Requisitos de la hoja\n\n- La fila 1 queda para configuración visual del lote\n- Usar `X1` como etiqueta: `Mes de vencimientos`\n- Usar `Y1` como valor: por ejemplo `Mayo 2026`\n- La fila 2 puede mantener headers amigables aunque se repitan\n- La fila 3 es la primera fila de clientes\n- Columnas esperadas:\n  - A `CLIENTE`\n  - B `MAIL`\n  - C `Dirigido a`\n  - D/E/F/G `Autónomos`\n  - H/I/J/K `IVA`\n  - L/M/N/O `Ingresos Brutos`\n  - P/Q/R/S `Cargas Sociales`\n  - T `Comentario final`\n  - U `Generar`\n  - V `Último envío`\n  - W `Resultado envío`\n\n### Uso esperado\n\n- Google Apps Script manda solo filas con `Generar = Borrador` o, cuando se habilite, `Generar = Mail`\n- En modo conservador, `Mail` queda bloqueado en n8n y no envía emails reales\n- Apps Script omite filas con `Generar = No` o vacío\n- Apps Script manda filas ya estructuradas por posición de columna y un `mesVencimientos` común al lote\n- El asunto se calcula en n8n como `{{cliente}} Vencimientos {{mesVencimientos}}`\n- La AI redacta el cuerpo respetando exactamente las secciones, estados, observaciones y el comentario final opcional\n- El HTML final marca en negrita los títulos de cada impuesto\n- Apps Script escribe el resultado final en la hoja\n- Si una fila no trae cliente, mail, destinatario o secciones con datos, no se envía y se deja el motivo en la hoja\n\n### Google Drive - adjuntos\n\n- Directorio padre de adjuntos: `<GOOGLE_DRIVE_PARENT_FOLDER_ID>`\n- Para cada fila válida se busca una carpeta hija exacta con formato `CLIENTE (archivos a adjuntar)`.\n- Solo se listan y descargan archivos hijos directos de esa carpeta; no se buscan archivos globalmente ni dentro de subcarpetas.\n- Si la carpeta no existe o está vacía, el email se envía igual sin adjuntos.\n- Si hay carpetas duplicadas con el mismo nombre dentro del directorio padre, no se envía esa fila y se devuelve error para evitar adjuntos ambiguos.\n- Configurar credencial OAuth2 de Google Drive en los nodos `Google Drive - ...` antes de probar o hacer deploy.\n- Las líneas principales de impuestos se formatean como `Periodo ... - Importe ... - Vto ...` para mejorar legibilidad.\n- `Preparar Resultado Entrega` lee el contexto desde `Agrupar Adjuntos para Gmail` o `Preparar Email Sin Adjuntos` para evitar errores de paired item cuando hay adjuntos agrupados.",
+        "height": 520,
+        "width": 640,
+        "color": 4
+      },
+      "id": "2680c4f3-b365-5412-b23d-97620cb56667",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -304,
+        -1456
+      ]
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-2.5-flash-lite",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        1216,
+        -32
+      ],
+      "id": "0fed9e14-a4d2-5b74-9160-9c75a40ea44b",
+      "name": "Gemini Principal"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-2.5-flash-lite",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        1392,
+        -32
+      ],
+      "id": "64075e85-4f41-5143-a03c-df2ac8e8ceb7",
+      "name": "Gemini Alternativo"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const item = $input.item;\nconst source = item.json;\n\nfunction text(value) {\n  return value === null || value === undefined ? '' : String(value).trim();\n}\n\nfunction escapeDriveQueryValue(value) {\n  return text(value).replace(/'/g, \"\\\\'\");\n}\n\nconst cliente = text(source.cliente);\nconst attachmentParentFolderId = '<GOOGLE_DRIVE_PARENT_FOLDER_ID>';\nconst attachmentFolderName = cliente ? `${cliente} (archivos a adjuntar)` : '';\nconst attachmentFolderQuery = attachmentFolderName\n  ? `name = '${escapeDriveQueryValue(attachmentFolderName)}'`\n  : '';\n\nreturn {\n  json: {\n    ...source,\n    attachmentParentFolderId,\n    attachmentFolderName,\n    attachmentFolderQuery,\n    attachmentFolderFound: false,\n    attachmentFolderId: '',\n    attachmentLookupOk: true,\n    attachmentLookupError: '',\n    attachmentCount: 0,\n    attachmentBinaryProperties: '',\n  },\n};"
+      },
+      "id": "a3695b51-118b-5660-a1b0-a26f99e9632a",
+      "name": "Preparar Busqueda Adjuntos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1936,
+        -448
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "fileFolder",
+        "searchMethod": "query",
+        "queryString": "={{ $json.attachmentFolderQuery }}",
+        "limit": 2,
+        "filter": {
+          "folderId": {
+            "mode": "id",
+            "value": "<GOOGLE_DRIVE_PARENT_FOLDER_ID>"
+          },
+          "whatToSearch": "folders",
+          "includeTrashed": false
+        },
+        "options": {
+          "fields": [
+            "id",
+            "name",
+            "mimeType"
+          ]
+        }
+      },
+      "id": "f26feb50-300b-5820-b1e9-50652b443dfe",
+      "name": "Google Drive - Buscar Carpeta Adjuntos",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2192,
+        -448
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inputItems = $input.all();\n\nfunction getNodeItems(name) {\n  try {\n    return $(name).all();\n  } catch (error) {\n    try {\n      return $items(name);\n    } catch (innerError) {\n      return [];\n    }\n  }\n}\n\nfunction getPairedIndex(item, fallbackIndex) {\n  const paired = item.pairedItem;\n  if (Array.isArray(paired) && paired.length > 0) return Number(paired[0].item ?? fallbackIndex);\n  if (paired && typeof paired === 'object') return Number(paired.item ?? fallbackIndex);\n  return fallbackIndex;\n}\n\nconst sourceItems = getNodeItems('Preparar Busqueda Adjuntos');\nconst groups = sourceItems.map((sourceItem) => ({\n  source: sourceItem.json,\n  folders: [],\n}));\n\nfor (const [index, item] of inputItems.entries()) {\n  const sourceIndex = getPairedIndex(item, index);\n  if (!groups[sourceIndex]) {\n    groups[sourceIndex] = { source: item.json, folders: [] };\n  }\n\n  if (item.json?.id) {\n    groups[sourceIndex].folders.push({\n      id: item.json.id,\n      name: item.json.name || '',\n      mimeType: item.json.mimeType || '',\n    });\n  }\n}\n\nreturn groups\n  .filter((group) => group.source)\n  .map((group) => {\n    const source = group.source;\n    const folders = group.folders;\n\n    if (!source.attachmentFolderName) {\n      return {\n        json: {\n          ...source,\n          attachmentLookupOk: true,\n          attachmentFolderFound: false,\n          attachmentFolderId: '',\n          attachmentCount: 0,\n          attachmentBinaryProperties: '',\n        },\n      };\n    }\n\n    if (folders.length > 1) {\n      return {\n        json: {\n          ...source,\n          attachmentLookupOk: false,\n          attachmentLookupError: `Se encontraron ${folders.length} carpetas llamadas ${source.attachmentFolderName} dentro del directorio de adjuntos. No se envía para evitar adjuntar archivos ambiguos.`,\n          attachmentFolderFound: false,\n          attachmentFolderId: '',\n          attachmentCount: 0,\n          attachmentBinaryProperties: '',\n        },\n      };\n    }\n\n    if (folders.length === 0) {\n      return {\n        json: {\n          ...source,\n          attachmentLookupOk: true,\n          attachmentFolderFound: false,\n          attachmentFolderId: '',\n          attachmentCount: 0,\n          attachmentBinaryProperties: '',\n        },\n      };\n    }\n\n    const folder = folders[0];\n    return {\n      json: {\n        ...source,\n        attachmentLookupOk: true,\n        attachmentLookupError: '',\n        attachmentFolderFound: true,\n        attachmentFolderId: folder.id,\n        attachmentFolderResolvedName: folder.name,\n        attachmentFilesQuery: `mimeType != 'application/vnd.google-apps.folder'`,\n        attachmentCount: 0,\n        attachmentBinaryProperties: '',\n      },\n    };\n  });"
+      },
+      "id": "b0d33aff-1b9f-5b74-8b17-17b9d476fe1b",
+      "name": "Resolver Carpeta Adjuntos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2432,
+        -448
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f0a1b2c3-2013-4a5b-8c9d-e0f1a2b3c513-cond",
+              "leftValue": "={{ $json.attachmentLookupOk }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3ea559b0-169f-53fb-a6e4-15e79029b623",
+      "name": "Adjuntos OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2656,
+        -448
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f0a1b2c3-2014-4a5b-8c9d-e0f1a2b3c514-cond",
+              "leftValue": "={{ $json.attachmentFolderFound }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "9b7cb080-827f-50a3-89eb-d1f342119367",
+      "name": "Hay carpeta adjuntos?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2896,
+        -848
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "fileFolder",
+        "searchMethod": "query",
+        "queryString": "={{ $json.attachmentFilesQuery }}",
+        "returnAll": true,
+        "filter": {
+          "folderId": {
+            "mode": "id",
+            "value": "={{ $json.attachmentFolderId }}"
+          },
+          "whatToSearch": "files",
+          "includeTrashed": false
+        },
+        "options": {
+          "fields": [
+            "id",
+            "name",
+            "mimeType"
+          ]
+        }
+      },
+      "id": "86b1b1e9-d769-5f4e-9c99-a39ab7a58b2f",
+      "name": "Google Drive - Listar Archivos Adjuntos",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        3104,
+        -1120
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inputItems = $input.all();\n\nfunction getNodeItems(name) {\n  try {\n    return $(name).all();\n  } catch (error) {\n    try {\n      return $items(name);\n    } catch (innerError) {\n      return [];\n    }\n  }\n}\n\nfunction getPairedIndex(item, fallbackIndex) {\n  const paired = item.pairedItem;\n  if (Array.isArray(paired) && paired.length > 0) return Number(paired[0].item ?? fallbackIndex);\n  if (paired && typeof paired === 'object') return Number(paired.item ?? fallbackIndex);\n  return fallbackIndex;\n}\n\nconst sourceItems = getNodeItems('Resolver Carpeta Adjuntos');\n\nreturn inputItems.map((item, index) => {\n  const sourceIndex = getPairedIndex(item, index);\n  const source = sourceItems[sourceIndex]?.json || sourceItems[index]?.json || item.json || {};\n  const file = item.json || {};\n\n  if (!file.id) {\n    return {\n      json: {\n        ...source,\n        attachmentFileId: '',\n        attachmentFileName: '',\n        hasAttachmentFile: false,\n        attachmentCount: 0,\n        attachmentBinaryProperties: '',\n      },\n      pairedItem: { item: index },\n    };\n  }\n\n  return {\n    json: {\n      ...source,\n      attachmentFileId: file.id,\n      attachmentFileName: file.name || 'adjunto',\n      attachmentFileMimeType: file.mimeType || '',\n      hasAttachmentFile: true,\n    },\n    pairedItem: { item: index },\n  };\n});"
+      },
+      "id": "b263cad2-38bf-5442-9680-b72716f8686e",
+      "name": "Preparar Descarga Adjuntos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3376,
+        -1120
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f0a1b2c3-2017-4a5b-8c9d-e0f1a2b3c517-cond",
+              "leftValue": "={{ $json.hasAttachmentFile }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8ee6c429-6c7a-5c1f-ba51-7d2a43a1bd0f",
+      "name": "Hay archivo adjunto?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3616,
+        -1120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "mode": "id",
+          "value": "={{ $json.attachmentFileId }}"
+        },
+        "options": {
+          "binaryPropertyName": "data",
+          "googleFileConversion": {
+            "conversion": {
+              "docsToFormat": "application/pdf",
+              "drawingsToFormat": "application/pdf",
+              "slidesToFormat": "application/pdf",
+              "sheetsToFormat": "application/pdf"
+            }
+          },
+          "fileName": "={{ $json.attachmentFileName }}"
+        }
+      },
+      "id": "84c7d32c-6821-5865-8346-b310ee76be3f",
+      "name": "Google Drive - Descargar Archivo Adjunto",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        3872,
+        -1248
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst groups = new Map();\n\nfunction keyFor(data) {\n  return String(data.row_number ?? '') + '|' + String(data.mail ?? '') + '|' + String(data.cliente ?? '');\n}\n\nfor (const [inputIndex, item] of items.entries()) {\n  const data = item.json;\n  const key = keyFor(data);\n\n  if (!groups.has(key)) {\n    const json = { ...data };\n    delete json.attachmentFileId;\n    delete json.attachmentFileName;\n    delete json.attachmentFileMimeType;\n    delete json.hasAttachmentFile;\n    json.attachmentCount = 0;\n    json.attachmentBinaryProperties = '';\n    groups.set(key, {\n      json,\n      binary: {},\n      properties: [],\n      pairedItem: { item: inputIndex },\n    });\n  }\n\n  const group = groups.get(key);\n  if (item.binary?.data) {\n    const property = 'attachment_' + group.properties.length;\n    group.binary[property] = item.binary.data;\n    group.properties.push(property);\n  }\n}\n\nreturn [...groups.values()].map((group) => {\n  group.json.attachmentCount = group.properties.length;\n  group.json.attachmentBinaryProperties = group.properties.join(',');\n  return {\n    json: group.json,\n    binary: group.binary,\n    pairedItem: group.pairedItem,\n  };\n});"
+      },
+      "id": "ff5745e6-8176-5622-8b67-ad9071c0d992",
+      "name": "Agrupar Adjuntos para Gmail",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4112,
+        -1248
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const item = $input.item;\nreturn {\n  json: {\n    ...item.json,\n    attachmentCount: 0,\n    attachmentBinaryProperties: '',\n  },\n  binary: item.binary,\n};"
+      },
+      "id": "9073567c-b6fc-52d2-a3ea-3fcb1e952a37",
+      "name": "Preparar Email Sin Adjuntos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3936,
+        -528
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const source = $input.item.json;\nreturn {\n  json: {\n    row_number: source.row_number,\n    'Último envío': source.runAtDisplay,\n    'Resultado envío': `ERROR adjuntos: ${source.attachmentLookupError || \"No se pudieron preparar los adjuntos.\"}`,\n  },\n};"
+      },
+      "id": "675e3d81-cf8f-5ed3-a119-3ddda00a5df2",
+      "name": "Preparar Resultado Adjuntos Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3664,
+        -64
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f0a1b2c3-2022-4a5b-8c9d-e0f1a2b3c522-cond",
+              "leftValue": "={{ ($json.attachmentCount || 0) > 0 }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f5e226d8-9bcb-5132-937c-85b0c6f19c02",
+      "name": "Tiene adjuntos? (Borrador)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4576,
+        -1200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f0a1b2c3-2023-4a5b-8c9d-e0f1a2b3c523-cond",
+              "leftValue": "={{ ($json.attachmentCount || 0) > 0 }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "96b1a175-6022-56a5-9246-08086719c2fc",
+      "name": "Tiene adjuntos? (Enviar)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4576,
+        -416
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "subject": "={{ $json.asunto }}",
+        "emailType": "html",
+        "message": "={{ $json.cuerpoHtml || $json.cuerpo }}",
+        "options": {
+          "attachmentsUi": {
+            "attachmentsBinary": [
+              {
+                "property": "={{ $json.attachmentBinaryProperties }}"
+              }
+            ]
+          },
+          "sendTo": "={{ $json.mail }}"
+        }
+      },
+      "id": "c5f05e6a-4d4f-53cc-bc65-4475c13ced11",
+      "name": "Gmail - Crear Borrador con Adjuntos",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4832,
+        -1376
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.mail }}",
+        "subject": "={{ $json.asunto }}",
+        "message": "={{ $json.cuerpoHtml || $json.cuerpo }}",
+        "options": {
+          "appendAttribution": false,
+          "attachmentsUi": {
+            "attachmentsBinary": [
+              {
+                "property": "={{ $json.attachmentBinaryProperties }}"
+              }
+            ]
+          }
+        }
+      },
+      "id": "c04ea1e4-f681-5082-97fa-5f0691e1a7f8",
+      "name": "Gmail - Enviar con Adjuntos",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4864,
+        -544
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "content": "Que pasa si no es válida?",
+        "height": 80,
+        "width": 150
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        560,
+        464
+      ],
+      "typeVersion": 1,
+      "id": "0bcc28df-54ed-5928-a1ce-15119757de01",
+      "name": "Sticky Note1"
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Validar Disparo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar Disparo": {
+      "main": [
+        [
+          {
+            "node": "Solicitud valida?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Solicitud valida?": {
+      "main": [
+        [
+          {
+            "node": "Preparar Filas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Filas": {
+      "main": [
+        [
+          {
+            "node": "Fila valida?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fila valida?": {
+      "main": [
+        [
+          {
+            "node": "Redactar Email (AI)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar Resultado Validacion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redactar Email (AI)": {
+      "main": [
+        [
+          {
+            "node": "Parsear Respuesta AI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parsear Respuesta AI": {
+      "main": [
+        [
+          {
+            "node": "AI OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI OK?": {
+      "main": [
+        [
+          {
+            "node": "Preparar Busqueda Adjuntos",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar Resultado AI Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Modo borrador?": {
+      "main": [
+        [
+          {
+            "node": "Tiene adjuntos? (Borrador)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tiene adjuntos? (Enviar)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Crear Borrador": {
+      "main": [
+        [
+          {
+            "node": "Preparar Resultado Entrega",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Enviar": {
+      "main": [
+        [
+          {
+            "node": "Preparar Resultado Entrega",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Resultado Entrega": {
+      "main": [
+        [
+          {
+            "node": "Preparar Respuesta Apps Script",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Resultado AI Error": {
+      "main": [
+        [
+          {
+            "node": "Preparar Respuesta Apps Script",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Resultado Validacion": {
+      "main": [
+        [
+          {
+            "node": "Preparar Respuesta Apps Script",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Principal": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Redactar Email (AI)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Alternativo": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Redactar Email (AI)",
+            "type": "ai_languageModel",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Preparar Busqueda Adjuntos": {
+      "main": [
+        [
+          {
+            "node": "Google Drive - Buscar Carpeta Adjuntos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Drive - Buscar Carpeta Adjuntos": {
+      "main": [
+        [
+          {
+            "node": "Resolver Carpeta Adjuntos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolver Carpeta Adjuntos": {
+      "main": [
+        [
+          {
+            "node": "Adjuntos OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Adjuntos OK?": {
+      "main": [
+        [
+          {
+            "node": "Hay carpeta adjuntos?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar Resultado Adjuntos Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hay carpeta adjuntos?": {
+      "main": [
+        [
+          {
+            "node": "Google Drive - Listar Archivos Adjuntos",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar Email Sin Adjuntos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Drive - Listar Archivos Adjuntos": {
+      "main": [
+        [
+          {
+            "node": "Preparar Descarga Adjuntos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Descarga Adjuntos": {
+      "main": [
+        [
+          {
+            "node": "Hay archivo adjunto?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hay archivo adjunto?": {
+      "main": [
+        [
+          {
+            "node": "Google Drive - Descargar Archivo Adjunto",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar Email Sin Adjuntos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Drive - Descargar Archivo Adjunto": {
+      "main": [
+        [
+          {
+            "node": "Agrupar Adjuntos para Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agrupar Adjuntos para Gmail": {
+      "main": [
+        [
+          {
+            "node": "Modo borrador?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Email Sin Adjuntos": {
+      "main": [
+        [
+          {
+            "node": "Modo borrador?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Resultado Adjuntos Error": {
+      "main": [
+        [
+          {
+            "node": "Preparar Respuesta Apps Script",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tiene adjuntos? (Borrador)": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Crear Borrador con Adjuntos",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gmail - Crear Borrador",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tiene adjuntos? (Enviar)": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Enviar con Adjuntos",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gmail - Enviar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Crear Borrador con Adjuntos": {
+      "main": [
+        [
+          {
+            "node": "Preparar Resultado Entrega",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Enviar con Adjuntos": {
+      "main": [
+        [
+          {
+            "node": "Preparar Resultado Entrega",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  }
+}

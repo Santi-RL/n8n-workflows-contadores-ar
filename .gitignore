@@ -1,0 +1,7 @@
+*
+!.gitignore
+!README.md
+!workflows/
+!workflows/enviar-mails-vencimientos-google-sheets/
+!workflows/enviar-mails-vencimientos-google-sheets/workflow.json
+!workflows/enviar-mails-vencimientos-google-sheets/google_apps_script.gs
