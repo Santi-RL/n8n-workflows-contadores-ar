@@ -136,3 +136,18 @@ Los textos principales a revisar están en:
 - `Preparar Filas`: validaciones, impuestos incluidos y bloqueo de envío real.
 - `Preparar Busqueda Adjuntos`: estrategia de búsqueda de carpetas de adjuntos.
 - `google_apps_script.gs`: columnas, menú de Google Sheets y escritura de resultados.
+
+## Mantenimiento y contribuciones
+
+Los templates se actualizan únicamente a partir de versiones estables y verificadas. Cada actualización debe conservar el comportamiento seguro por defecto, validar el workflow, revisar los cambios funcionales y repetir la sanitización completa.
+
+Para proponer un workflow nuevo:
+
+1. usar un caso reutilizable y datos ficticios;
+2. eliminar credentials, IDs, URLs y metadata de la instancia de origen;
+3. reemplazar valores de entorno por placeholders documentados;
+4. dejar `active=false` y deshabilitar acciones irreversibles por defecto;
+5. documentar instalación, prueba y limitaciones;
+6. revisar privacidad y seguridad antes del commit.
+
+Las reglas de mantenimiento detalladas están en `AGENTS.md`.
