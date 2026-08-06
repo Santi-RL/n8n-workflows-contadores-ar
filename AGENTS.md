@@ -4,6 +4,15 @@
 
 Este repositorio contiene templates reutilizables derivados de workflows de n8n previamente validados. No contiene exports operativos, backups, datos de ejecución ni documentación privada de ninguna instancia.
 
+## Estrategia Git
+
+- Trabajar siempre directamente sobre `main`.
+- No crear ramas adicionales, feature branches ni pull requests para el mantenimiento normal de este repositorio.
+- Antes de editar, ejecutar `git pull --ff-only origin main`. Si `main` local y remoto divergen, detenerse y resolver el conflicto antes de continuar.
+- Preparar cambios localmente, revisar privacidad y seguridad, y agregar solo rutas exactas con `git add -- <archivos>`.
+- Mostrar al usuario el listado staged y el diff; `git commit` y `git push origin main` requieren autorización explícita.
+- No usar force-push. Si un push normal es rechazado, detenerse, refrescar el remoto y revisar el diff; no sobrescribir historia.
+
 ## Regla de origen
 
 - Actualizar un template únicamente desde una versión estable publicada y verificada.
@@ -43,4 +52,4 @@ Este repositorio contiene templates reutilizables derivados de workflows de n8n 
 4. Mostrar el listado exacto de archivos y el resumen de sanitización.
 5. Pedir autorización antes de `git commit` o `git push` si no fue dada expresamente en el mismo turno.
 
-No usar `git add -A` fuera de este repositorio ni incorporar archivos no re-incluidos por la allowlist.
+No usar `git add -A`, `git add .` ni `git add --all`; no incorporar archivos que no estén re-incluidos por la allowlist.
